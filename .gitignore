@@ -1,0 +1,36 @@
+# Local inputs and user data
+*.sms
+*.gg
+*.sg
+*.col
+*.rom
+*.bin
+*.bios
+*.srm
+*.sav
+*.state*
+*.retorno
+*.ips
+*.bps
+*.zip
+*.7z
+*.tar
+*.gz
+*.bundle
+Partidas/
+roms/
+saves/
+# Local products
+*.dylib
+*.so
+*.dll
+*.o
+*.a
+*.dSYM/
+*.app/
+*.gcda
+*.gcno
+.DS_Store
+__pycache__/
+.ruff_cache/
+build/

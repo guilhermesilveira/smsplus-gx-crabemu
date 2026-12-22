@@ -1,0 +1,4 @@
+* text=auto eol=lf
+COPYING -text
+LICENSES/* -text
+source/ntsc/license.txt -text -whitespace
