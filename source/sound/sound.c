@@ -1,3 +1,4 @@
+/* SMS Plus GX performance fork, 2026-12-22. Render pending audio up to writes and frame boundaries. */
 /* SMS Plus GX performance fork, 2026-12-22. Use the CrabEmu PSG and preserve its state when reinitializing sound. */
 /******************************************************************************
  *  Sega Master System / GameGear Emulator
@@ -40,6 +41,7 @@ static int16_t **fm_buffer;
 static int16_t **psg_buffer;
 static int32_t *smptab;
 static int32_t smptab_len;
+static int32_t samples_due;
 
 sn76489_t psg_sn;
 
@@ -96,7 +98,7 @@ uint32_t SMSPLUS_sound_init(void)
 	}
 
 	/* Prepare incremental info */
-	snd.done_so_far = 0;
+	snd.done_so_far = samples_due = 0;
 	smptab_len = (sms.display == DISPLAY_NTSC) ? 262 : 313;
 	smptab = malloc(smptab_len * sizeof(int32_t));
 
@@ -205,52 +207,33 @@ void SMSPLUS_sound_reset(void)
 }
 
 
+/* Writes affect the samples of their own scanline. Finish the
+ * preceding lines before a register changes, or at frame end. */
+static void flush_audio(void)
+{
+	int32_t offset = snd.done_so_far;
+	int32_t n = samples_due - offset;
+	if (n <= 0)
+		return;
+
+	int16_t *psg[2] = {psg_buffer[0] + offset, psg_buffer[1] + offset};
+	int16_t *fm[2] = {fm_buffer[0] + offset, fm_buffer[1] + offset};
+	sn76489_execute_samples(&psg_sn, psg[0], psg[1], n);
+	FM_Update(fm, n);
+	snd.done_so_far = samples_due;
+}
+
 void SMSPLUS_sound_update(int32_t line)
 {
-	int16_t *fm[2], *psg[2];
-
-	/*if(!snd.enabled)
-		return;*/
-
-	/* Finish buffers at end of frame */
-	if(line == smptab_len - 1)
+	if (line != smptab_len - 1)
 	{
-		psg[0] = psg_buffer[0] + snd.done_so_far;
-		psg[1] = psg_buffer[1] + snd.done_so_far;
-		fm[0]  = fm_buffer[0] + snd.done_so_far;
-		fm[1]  = fm_buffer[1] + snd.done_so_far;
-
-		/* Generate SN76489 sample data */
-		sn76489_execute_samples(&psg_sn, psg[0], psg[1], snd.sample_count - snd.done_so_far);
-
-		/* Generate YM2413 sample data */
-		FM_Update(fm, snd.sample_count - snd.done_so_far);
-
-		/* Mix streams into output buffer */
-		snd.mixer_callback(snd.output, snd.sample_count);
-		/* Reset */
-		snd.done_so_far = 0;
+		samples_due = smptab[line];
+		return;
 	}
-	else
-	{
-		int32_t tinybit;
-		tinybit = smptab[line] - snd.done_so_far;
-
-		/* Do a tiny bit */
-		psg[0] = psg_buffer[0] + snd.done_so_far;
-		psg[1] = psg_buffer[1] + snd.done_so_far;
-		fm[0]  = fm_buffer[0] + snd.done_so_far;
-		fm[1]  = fm_buffer[1] + snd.done_so_far;
-
-		/* Generate SN76489 sample data */
-		sn76489_execute_samples(&psg_sn, psg[0], psg[1], tinybit);
-
-		/* Generate YM2413 sample data */
-		FM_Update(fm, tinybit);
-
-		/* Sum total */
-		snd.done_so_far += tinybit;
-	}
+	samples_due = snd.sample_count;
+	flush_audio();
+	snd.mixer_callback(snd.output, snd.sample_count);
+	snd.done_so_far = samples_due = 0;
 }
 
 /* Generic FM+PSG stereo mixer callback */
@@ -271,6 +254,7 @@ void SMSPLUS_sound_mixer_callback(int16_t *output, int32_t length)
 
 void psg_stereo_w(int32_t data)
 {
+	flush_audio();
 	/*if(!snd.enabled) return;*/
 	sn76489_set_output_channels(&psg_sn, data);
 }
@@ -278,6 +262,7 @@ void psg_stereo_w(int32_t data)
 
 void psg_write(int32_t data)
 {
+	flush_audio();
 	/*if(!snd.enabled) return;*/
 	sn76489_write(&psg_sn, data);
 }
@@ -300,5 +285,6 @@ void fmunit_detect_w(uint32_t data)
 void fmunit_write(uint32_t offset, uint8_t data)
 {
 	if(/* !snd.enabled || */ !sms.use_fm) return;
+	flush_audio();
 	FM_Write(offset, data);
 }

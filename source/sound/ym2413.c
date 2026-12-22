@@ -1,3 +1,4 @@
+/* SMS Plus GX performance fork, 2026-12-22. Advance idle FM clocks in batches. */
 /*
     CrabEmu Modifications to this code:
       - Added mono update function for the Dreamcast port.
@@ -453,6 +454,46 @@ static void advance_lfo(YM2413 *fm)
 	fm->LFO_PM = (fm->lfo_pm_cnt>>LFO_SH) & 7;
 }
 
+static inline void advance_noise(YM2413 *fm)
+{
+	int32_t i;
+	/*  The Noise Generator of the YM3812 is 23-bit shift register.
+	*   Period is equal to 2^23-2 samples.
+	*   Register works at sampling frequency of the chip, so output
+	*   can change on every sample.
+	*
+	*   Output of the register and input to the bit 22 is:
+	*   bit0 XOR bit14 XOR bit15 XOR bit22
+	*
+	*   Simply use bit 22 as the noise output.
+	*/
+
+	fm->noise_p += fm->noise_f;
+	i = fm->noise_p >> FREQ_SH;       /* number of events (shifts of the shift register) */
+	fm->noise_p &= FREQ_MASK;
+	while (i)
+	{
+		/*
+		uint32_t j;
+		j = ( (noise_rng) ^ (noise_rng>>14) ^ (noise_rng>>15) ^ (noise_rng>>22) ) & 1;
+		noise_rng = (j<<22) | (noise_rng>>1);
+		*/
+
+		/*
+		    Instead of doing all the logic operations above, we
+		    use a trick here (and use bit 0 as the noise output).
+		    The difference is only that the noise bit changes one
+		    step ahead. This doesn't matter since we don't know
+		    what is real state of the noise_rng after the reset.
+		*/
+
+		if (fm->noise_rng & 1) fm->noise_rng ^= 0x800302;
+		fm->noise_rng >>= 1;
+
+		i--;
+	}
+}
+
 /* advance to next sample */
 static void advance(YM2413 *fm)
 {
@@ -645,41 +686,7 @@ static void advance(YM2413 *fm)
 		}
 	}
 
-	/*  The Noise Generator of the YM3812 is 23-bit shift register.
-	*   Period is equal to 2^23-2 samples.
-	*   Register works at sampling frequency of the chip, so output
-	*   can change on every sample.
-	*
-	*   Output of the register and input to the bit 22 is:
-	*   bit0 XOR bit14 XOR bit15 XOR bit22
-	*
-	*   Simply use bit 22 as the noise output.
-	*/
-
-	fm->noise_p += fm->noise_f;
-	i = fm->noise_p >> FREQ_SH;       /* number of events (shifts of the shift register) */
-	fm->noise_p &= FREQ_MASK;
-	while (i)
-	{
-		/*
-		uint32_t j;
-		j = ( (noise_rng) ^ (noise_rng>>14) ^ (noise_rng>>15) ^ (noise_rng>>22) ) & 1;
-		noise_rng = (j<<22) | (noise_rng>>1);
-		*/
-
-		/*
-		    Instead of doing all the logic operations above, we
-		    use a trick here (and use bit 0 as the noise output).
-		    The difference is only that the noise bit changes one
-		    step ahead. This doesn't matter since we don't know
-		    what is real state of the noise_rng after the reset.
-		*/
-
-		if (fm->noise_rng & 1) fm->noise_rng ^= 0x800302;
-		fm->noise_rng >>= 1;
-
-		i--;
-	}
+	advance_noise(fm);
 }
 
 
@@ -1658,8 +1665,48 @@ void ym2413_write(YM2413 *fm, int32_t a, uint8_t v) {
         write_reg(fm, fm->address, v);
 }
 
+/* Restoring an all-zero register bank also enables FM_Update. In a
+ * completely idle chip only the shared clocks and noise generator move.
+ * Check actual operator state, including feedback, before using this path. */
+static int fm_idle(const YM2413 *fm)
+{
+	if (fm->rhythm & 0x20)
+		return 0;
+	for (int i = 0; i < 9; i++)
+	{
+		const struct OPLL_SLOT *op = fm->P_CH[i].SLOT;
+		if (op->op1_out[0] || op->op1_out[1])
+			return 0;
+		for (int j = 0; j < 2; j++, op++)
+			if (op->state != EG_OFF || op->freq || op->vib ||
+			    op->volume + op->TLL < ENV_QUIET)
+				return 0;
+	}
+	return 1;
+}
+
 void ym2413_update(YM2413 *fm, int16_t **buf, int32_t samples) {
-    sound_stream_update(fm, buf, samples);
+	if (samples <= 0)
+		return;
+	if (!fm_idle(fm))
+	{
+		sound_stream_update(fm, buf, samples);
+		return;
+	}
+	fm->output[0] = fm->output[1] = 0;
+	memset(buf[0], 0, samples * sizeof(*buf[0]));
+	memset(buf[1], 0, samples * sizeof(*buf[1]));
+	while (samples--)
+	{
+		advance_lfo(fm);
+		fm->eg_timer += fm->eg_timer_add;
+		while (fm->eg_timer >= fm->eg_timer_overflow)
+		{
+			fm->eg_timer -= fm->eg_timer_overflow;
+			fm->eg_cnt++;
+		}
+		advance_noise(fm);
+	}
 }
 
 uint8_t ym2413_read(YM2413 *fm, int32_t a) {

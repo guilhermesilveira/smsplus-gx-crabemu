@@ -1,3 +1,4 @@
+/* SMS Plus GX performance fork, 2026-12-22. Coalesce eligible Z80 memory polling loops. */
 /*
  * Notes by Gameblabla :
  * This is a C convertion of the C++ MAME's z80 interpreter as found here :
@@ -3037,7 +3038,54 @@ OP(op,37) { F = (F & (SF | ZF | YF | XF | PF)) | CF | (A & (YF | XF));          
 
 OP(op,38) { jr_cond(F & CF, 0x38);                                                } /* JR   C,o         */
 OP(op,39) { add16(Z80.hl, Z80.sp);                                                    } /* ADD  HL,SP       */
-OP(op,3a) { Z80.ea = arg16(); A = rm(Z80.ea); WZ = Z80.ea + 1;                          } /* LD   A,(w)       */
+OP(op,3a) /* LD A,(nn) */
+{
+	Z80.ea = arg16();
+	A = rm(Z80.ea);
+	WZ = Z80.ea + 1;
+
+	/* LD A,(nn) / OR A / JR NZ,-6. All memory reads here are plain
+	 * reads through cpu_readmap. Until the end of this execution slice
+	 * the flag cannot change unless an interrupt is taken. Reject
+	 * prefixed instructions and an IRQ deferred by EI. */
+	if (A && Z80.icount >= 16 && PC == (uint16_t)(PRVPC + 3) &&
+	    !Z80.nmi_pending && !(Z80.iff1 && Z80.irq_state != CLEAR_LINE) &&
+	    rm(PC) == 0xb7 && rm((PC + 1) & 0xffff) == 0x20 &&
+	    rm((PC + 2) & 0xffff) == 0xfa)
+	{
+		/* LD costs 13 cycles (already charged), OR 4, taken JR 12. */
+		int32_t repeats = (Z80.icount - 16) / 29;
+		or_a(A);
+		PC = (uint16_t)PRVPC;
+		WZ = PC;
+		PRVPC = (uint16_t)(PC + 4);
+		Z80.r += 2 + 3 * repeats;
+		Z80.icount -= 16 + 29 * repeats;
+
+		/* Stop on exactly the same instruction boundary as the regular
+		 * interpreter. Extra LD/OR leave A and F unchanged. */
+		if (Z80.icount > 17)
+		{
+			Z80.r += 3;
+			Z80.icount -= 29;
+		}
+		else if (Z80.icount > 0)
+		{
+			PRVPC = PCD;
+			PC += 3;
+			WZ = Z80.ea + 1;
+			Z80.r++;
+			Z80.icount -= 13;
+			if (Z80.icount > 0)
+			{
+				PRVPC = PCD;
+				PC++;
+				Z80.r++;
+				Z80.icount -= 4;
+			}
+		}
+	}
+}
 OP(op,3b) { SP--;                                                                 } /* DEC  SP          */
 OP(op,3c) { A = inc(A);                                                           } /* INC  A           */
 OP(op,3d) { A = dec(A);                                                           } /* DEC  A           */
