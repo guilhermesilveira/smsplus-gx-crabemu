@@ -15,6 +15,7 @@ from run import (
     REFERENCE_HASH,
     ROOT,
     TESTS,
+    TUNING,
     tree_hash,
 )
 
@@ -70,6 +71,11 @@ def check_report(path):
     data = json.loads(path.read_text())
     build = data["build"]
     check(build["reference"] == REFERENCE, "unexpected reference")
+    check(
+        "NEW_GCC_FLAGS=" + TUNING[data["profile"]] in build["command"]
+        and "SOUND_ENGINE=crabemu_sn76489" in build["command"],
+        "unexpected build profile",
+    )
     overrides = {}
     if "only" in build:
         overrides = dict(build["baseline_files"])
@@ -85,6 +91,15 @@ def check_report(path):
         data["build"]["psg_test"] == {"levels": 16, "feedback_cases": 65536}, "PSG test"
     )
     check(data["mode"] in ("full", "verify", "quick"), "unexpected mode")
+    reload = "reload_at" in data
+    if reload:
+        check(
+            data["games"]
+            and data["mode"] != "quick"
+            and data["reload_at"] == FRAMES["short"],
+            "unexpected reload mode",
+        )
+        print("Same-core reload at frame", data["reload_at"])
     check(data["games"] or data["tests"], "empty report")
     check(
         set(data["inputs_sha256"]) == set(data["games"]) | set(data["tests"]),
@@ -94,9 +109,13 @@ def check_report(path):
         check(data["inputs_sha256"][key] == GAMES[key], key + " ROM checksum")
         print(key)
         v = game["verification"]
-        check(v["continuous_frames"] == sum(FRAMES.values()), "replay length")
+        check(v.get("reload_at") == data.get("reload_at"), "reload position")
+        length = v["verified_frames" if reload else "continuous_frames"]
+        check(length == sum(FRAMES.values()), "replay length")
         check(
-            v["cross_load_frames"] == 120 and v["extended_changes"] > 0,
+            v["cross_load_frames"] == 120
+            and 0 < v["extended_changes"] <= FRAMES["extended"]
+            and 0 < v["extended_non_silent"] <= FRAMES["extended"],
             "replay validation",
         )
         check(
@@ -108,6 +127,18 @@ def check_report(path):
         if data["mode"] == "verify":
             continue
         full = data["mode"] == "full"
+        for name, count in (("AB", 20 if full else 2), ("AA", 10 if full else 0)):
+            check(len(game[name]) == count, name + " pair count")
+            for i, pair in enumerate(game[name]):
+                check(pair["order"] == [i % 2, 1 - i % 2], name + " pair order")
+                phases = {"short"}
+                if name == "AB" and full and i % 5 in (0, 2, 4):
+                    phases.add("extended")
+                check(
+                    len(pair["ns"]) == 2
+                    and all(set(run) == phases for run in pair["ns"]),
+                    name + " phase mismatch",
+                )
         check_phase(game, "short", 20 if full else 2)
         if full:
             check_phase(game, "extended", 12)

@@ -12,6 +12,9 @@ reductions, quartiles and order splits from the published samples.
 ```sh
 python3 -B bench/check.py bench/results/m2.json
 python3 -B bench/check.py bench/results/stock.json
+for file in bench/results/isolated/*.json; do
+  python3 -B bench/check.py "$file" || exit 1
+done
 ```
 
 This checks arithmetic and consistency. Repeating a performance measurement
@@ -63,6 +66,24 @@ Every isolated change is compared to the original baseline. The percentages
 are not additive. In particular, the mixer's batch sizes affect the cost of
 checking whether the FM chip is idle.
 
+### Restore a state between phases
+
+In the [FM interface](../source/sound/fmintf.c), restoring a state can
+enable synthesis by writing back even a silent register bank. To exercise
+that condition, add `--reload`. Each library saves its own state to memory
+after 3,117 frames and immediately reloads it. The extended timer starts
+after the restore. No state is written to disk.
+
+```sh
+python3 -B bench/run.py --only fm --reload --balloon "$work/balloon-master.sms" \
+  --output "$work/fm-reload.json"
+python3 -B bench/check.py "$work/fm-reload.json"
+```
+
+The two cores are compared under the same restore conditions. This test
+does not compare a reloaded game with uninterrupted play. The standard
+replays keep running continuously. See [results by optimization](results/isolated/README.md).
+
 ## Additional inputs
 
 The [SMS VDP Test 1.31](https://www.smspower.org/Homebrew/SMSVDPTest-SMS)
@@ -96,6 +117,10 @@ python3 -B bench/check.py "$work/full.json"
 
 Choose a new output path on each run. The runner refuses to replace a file.
 
+To repeat the isolated runs, use the same three game paths and add one
+`--only` flag per run. The isolated runs omit the external VDP and Z80
+test cartridges. The full run above includes those tests.
+
 ## Method
 
 1. Build the [reference core](../NOTICE.md) and the current tree with identical
@@ -103,9 +128,10 @@ Choose a new output path on each run. The runner refuses to replace a file.
    performance changes affect Z80 polling, rendering, audio scheduling and FM
    synthesis. `reference-v1` already includes the shared audio import changes,
    so this comparison isolates the performance patch.
-2. Replay the [single-player inputs](inputs.h) and [initial route](replay.h) with the same empty initial save
-   memory and controller 1. Compare RGB565 video, stereo PCM, RAM, SRAM, Z80
-   cycle balance and serialized state at every frame. Verify the native IRQ
+2. Replay the [single-player inputs](inputs.h) and [initial route](replay.h)
+   with the same empty initial save memory and controller 1. Compare RGB565
+   video, stereo PCM, RAM, SRAM, Z80 cycle balance and serialized state at
+   every frame. Verify the native IRQ
    pointer against the library that supplied it before excluding its address
    from the byte comparison. Exercise cross-loading for 120 more frames, then
    run separate synthetic Z80, video and audio fixtures. Cross-loading checks

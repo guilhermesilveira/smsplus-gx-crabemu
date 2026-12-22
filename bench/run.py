@@ -226,9 +226,11 @@ def summarize(rows, phase):
     }
 
 
-def measure(wd, libs, game, rom, mode):
+def measure(wd, libs, game, rom, mode, reload=False):
+    extra = ["--reload"] if reload else []
+
     def once(i, mode):
-        return run([wd / "measure", libs[i], rom, game, mode])
+        return run([wd / "measure", libs[i], rom, game, mode, *extra])
 
     def pair(i, control=False, extended=False):
         data = [None, None]
@@ -253,8 +255,9 @@ def measure(wd, libs, game, rom, mode):
             }
         return stats
 
-    check = json.loads(run([wd / "compare", *libs, rom, game]))
-    print(game, "verified", check["continuous_frames"], "frames", flush=True)
+    check = json.loads(run([wd / "compare", *libs, rom, game, *extra]))
+    frames = check["verified_frames" if reload else "continuous_frames"]
+    print(game, "verified", frames, "frames", flush=True)
     if mode == "verify":
         return {"verification": check}
     primary = mode == "full"
@@ -316,6 +319,11 @@ def main():
     parser.add_argument("--mode", choices=["full", "quick", "verify"], default="full")
     parser.add_argument("--profile", choices=TUNING, default="m2")
     parser.add_argument(
+        "--reload",
+        action="store_true",
+        help="save and restore each core's own state before the extended replay",
+    )
+    parser.add_argument(
         "--only", choices=CHANGES, help="apply one optimization to the reference core"
     )
     parser.add_argument(
@@ -348,6 +356,8 @@ def main():
             games[key] = rom.resolve()
     if not (games or args.vdp or args.zex):
         parser.error("Specify at least one replay or test cartridge.")
+    if args.reload and (not games or args.mode == "quick"):
+        parser.error("--reload needs a game with --mode full or verify.")
     with tempfile.TemporaryDirectory(prefix="smsplus-bench-") as tmp:
         wd = Path(tmp)
         tests = {}
@@ -375,8 +385,10 @@ def main():
             "games": {},
             "tests": {},
         }
+        if args.reload:
+            report["reload_at"] = FRAMES["short"]
         for key, rom in games.items():
-            report["games"][key] = measure(wd, libs, key, rom, args.mode)
+            report["games"][key] = measure(wd, libs, key, rom, args.mode, args.reload)
             if digest(rom) != GAMES[key]:
                 raise SystemExit("Input changed during replay.")
         for key, rom in tests.items():

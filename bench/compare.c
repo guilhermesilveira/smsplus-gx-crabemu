@@ -188,12 +188,12 @@ static void check_one(void)
     compare_state();
 }
 
-static void exchange_states(void)
+static void reload_states(int swap)
 {
     compare_state();
     for (unsigned i = 0; i < 2; ++i) {
         active = &machine[i];
-        REQUIRE(active->load(machine[1 - i].state, active->size));
+        REQUIRE(active->load(machine[swap ? 1 - i : i].state, active->size));
     }
     compare_state();
 }
@@ -361,11 +361,13 @@ static void z80_edges(void)
     fprintf(stderr, "%u Z80 slices OK: cycle boundaries, wraparound, flags and IRQ after EI\n", tests);
 }
 
-static void game_check(int balloon)
+static void game_check(int balloon, int reload)
 {
     static uint16_t prev[256*192];
     unsigned changed = 0, non_silent = 0, modes[256] = {0};
     while (frame < TOTAL) {
+        if (reload && frame == ROUTE_FRAMES)
+            reload_states(0);
         keys = controle(frame, balloon);
         check_one();
         if (!balloon && frame == 1259) REQUIRE(machine[0].ram[0x202] == 9);
@@ -379,8 +381,8 @@ static void game_check(int balloon)
         }
         if (frame >= ROUTE_FRAMES) memcpy(prev, machine[0].video, sizeof(prev));
     }
-    unsigned continuous = frame;
-    exchange_states();
+    unsigned verified = frame;
+    reload_states(1);
     for (unsigned i = 0; i < 120; ++i) {
         keys = controle(frame, balloon);
         check_one();
@@ -392,10 +394,14 @@ static void game_check(int balloon)
     if (fm) audio_edges();
     video_edges();
     z80_edges();
-    printf("{\"continuous_frames\":%u,\"state_bytes\":%zu,\"extended_changes\":%u,"
+    if (reload)
+        printf("{\"reload_at\":%u,\"verified_frames\":%u,", ROUTE_FRAMES, verified);
+    else
+        printf("{\"continuous_frames\":%u,", verified);
+    printf("\"state_bytes\":%zu,\"extended_changes\":%u,"
            "\"extended_non_silent\":%u,\"cross_load_frames\":%u,\"audio_fixtures\":%u,"
            "\"video_fixtures\":128,\"z80_fixtures\":32256,\"extended_ram_202\":{",
-           continuous, machine[0].size, changed, non_silent, frame - continuous, fm ? 32u : 0u);
+           machine[0].size, changed, non_silent, frame - verified, fm ? 32u : 0u);
     int printed = 0;
     for (int i = 0; i < 256; ++i)
         if (modes[i]) printf("%s\"%d\":%u", printed++ ? "," : "", i, modes[i]);
@@ -465,7 +471,7 @@ static void z80_suite(void)
 
 int main(int argc, char **argv)
 {
-    REQUIRE(argc == 5);
+    REQUIRE(argc == 5 || (argc == 6 && !strcmp(argv[5], "--reload")));
     int vdp_test = !strcmp(argv[4], "vdp");
     int zex = !strcmp(argv[4], "zexall") || !strcmp(argv[4], "zexdoc");
     int balloon = !strcmp(argv[4], "balloon");
@@ -482,7 +488,7 @@ int main(int argc, char **argv)
     REQUIRE(machine[0].handle != machine[1].handle);
     if (vdp_test) vdp_suite();
     else if (zex) z80_suite();
-    else game_check(balloon);
+    else game_check(balloon, argc == 6);
     finish(machine + 1);
     finish(machine);
     free(rom);

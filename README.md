@@ -7,6 +7,7 @@ performance changes run inside the emulator. They use no game-specific
 addresses, ROM patches or extra threads.
 
 [Reproduce the benchmarks](bench/README.md) ·
+[Results by optimization](bench/results/isolated/README.md) ·
 [Credits and licenses](NOTICE.md)
 
 ## Build the core
@@ -71,6 +72,12 @@ across the four Phantasy Star windows on the same M2. The two variants share
 a game engine. Results vary by workload and machine. These percentages do not
 predict total RetroArch CPU use, power consumption or gains across the entire
 catalog.
+
+In the [separate tests](bench/results/isolated/README.md), the renderer
+alone saved 35–41% in the longer replays. The Z80 change saved about 25%
+in both Phantasy Star variants. Its effect was much smaller in Balloon
+Master. These are independent comparisons against the reference. The
+combined result above was measured directly.
 
 The reference is the first commit of this repository, tagged `reference-v1`.
 It includes the shared CrabEmu integration and calculated volume curve.

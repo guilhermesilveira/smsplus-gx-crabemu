@@ -73,7 +73,7 @@ static void *sym(void *lib, const char *name)
 #define CORE(x) ((__typeof__(&retro_##x))sym(lib, "retro_" #x))
 int main(int argc, char **argv)
 {
-    CHECK(argc == 5);
+    CHECK(argc == 5 || (argc == 6 && !strcmp(argv[5], "--reload")));
     int balloon = !strcmp(argv[3], "balloon");
     unsigned end = !strcmp(argv[4], "short") ? ROUTE_FRAMES : TOTAL;
     int trace = !strcmp(argv[4], "trace");
@@ -100,6 +100,15 @@ int main(int argc, char **argv)
     static uint64_t dt[TOTAL], cpu[2], wall[2];
     for (unsigned i = 0, start = 0; start < end; ++i) {
         unsigned stop = i ? end : ROUTE_FRAMES;
+        /* Optional same-core round trip, entirely outside the timed sections.
+         * State restoration can activate the otherwise unused FM unit. */
+        if (i && argc == 6) {
+            size_t size = CORE(serialize_size)();
+            void *state = malloc(size);
+            CHECK(size && state && CORE(serialize)(state, size));
+            CHECK(CORE(unserialize)(state, size));
+            free(state);
+        }
         uint64_t a = ns(CLOCK_MONOTONIC), b = ns(CLOCK_PROCESS_CPUTIME_ID);
         if (trace) {
             for (unsigned f = start; f < stop; ++f) {
